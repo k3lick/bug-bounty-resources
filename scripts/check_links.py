@@ -12,14 +12,16 @@ import urllib.error
 import ssl
 from concurrent.futures import ThreadPoolExecutor
 
+from hardening import load_dotenv, redact, setup_logging, utc_now
+
 try:
     import tomllib
 except ImportError:
     import tomli as tomllib  # type: ignore
 
+# Certificate verification stays ON: silently trusting bad certs would make
+# the link checker report "PASSED" for a MITM or mis-issued certificate.
 ctx = ssl.create_default_context()
-ctx.check_hostname = False
-ctx.verify_mode = ssl.CERT_NONE
 
 url_regex = re.compile(r'\[([^\]]+)\]\((https?://[^\s\)]+|/[^\s\)]+|[a-zA-Z0-9_\-\./]+\.md[^\s\)]*)\)')
 headers_ua = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'}
@@ -52,11 +54,17 @@ def load_config(config_path):
 
 
 def main():
+    load_dotenv()
+    setup_logging(os.environ.get("LINKCHECK_LOG_LEVEL", "INFO"))
     args = parse_args()
     cfg = load_config(args.config)
 
     timeout = args.timeout or int(os.environ.get("LINKCHECK_TIMEOUT", str(cfg.get("timeout", 15))))
     concurrency = args.concurrency or int(os.environ.get("LINKCHECK_CONCURRENCY", str(cfg.get("max_concurrency", 8))))
+    # Bound both values so a bad config or env var cannot pin the host or
+    # spawn hundreds of sockets.
+    timeout = max(1, min(int(timeout), 120))
+    concurrency = max(1, min(int(concurrency), 64))
     accept = set(int(x) for x in cfg.get("accept", [200, 204, 401, 403]))
     excluded = [re.compile(p.replace("\\\\", "\\")) for p in cfg.get("exclude", [])]
 
@@ -100,7 +108,7 @@ def main():
             except urllib.error.HTTPError as e:
                 return e.code, url, f"HTTPError {e.code}: {e.reason}"
             except Exception as e:
-                return 0, url, str(e)
+                return 0, url, redact(e)
 
     items = []
     if os.path.isfile(base_dir):
@@ -148,13 +156,14 @@ def main():
 
     warnings, failures, passed = [], [], []
     for relpath, line_no, url, code, cat, dest in results:
-        entry = {"file": relpath, "line": line_no, "url": url, "status": code, "category": cat, "destination": dest}
+        safe_url, safe_dest = redact(url), redact(dest)
+        entry = {"file": relpath, "line": line_no, "url": safe_url, "status": code, "category": cat, "destination": safe_dest}
         if cat in quality_gate:
             failures.append(entry)
-            print(f"::error file={relpath},line={line_no}::{cat} (HTTP {code}) {url} -> {dest}")
+            print(f"::error file={relpath},line={line_no}::{cat} (HTTP {code}) {safe_url} -> {safe_dest}")
         elif cat in warning_categories or cat in ("REDIRECTED", "BOT_PROTECTED_OR_AUTH"):
             warnings.append(entry)
-            print(f"::warning file={relpath},line={line_no}::{cat} (HTTP {code}) {url} -> {dest}")
+            print(f"::warning file={relpath},line={line_no}::{cat} (HTTP {code}) {safe_url} -> {safe_dest}")
         else:
             passed.append(entry)
 
@@ -163,6 +172,8 @@ def main():
     os.makedirs(os.path.dirname(out_json), exist_ok=True)
     with open(out_json, "w", encoding="utf-8") as f:
         json.dump({
+            "timestamp": utc_now(),
+            "command": "check-links",
             "summary": {
                 "total": len(results),
                 "passed": len(passed),

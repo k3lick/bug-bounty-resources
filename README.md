@@ -5,6 +5,20 @@
 
 
 
+## Backend / CI hardening
+
+- The link checker verifies TLS certificates (no `CERT_NONE`); a bad
+  certificate is a failure, not a pass.
+- Request timeout and concurrency are bounded (1–120s, 1–64 workers) so a
+  bad config/env var cannot pin a runner.
+- URL/error text is redacted for `Bearer`, `sk-`, `ghp_`, and
+  `github_pat_` values before it is printed or written to the JSON report.
+- `LINKCHECK_*`, `QUALITY_GATE_CATEGORIES`, and `WARNING_CATEGORIES` come
+  from the real environment first; an optional `.env` never overrides them.
+- `python scripts/hardening.py .` is a report-only risk scan (eval/exec/
+  `shell=True`/pickle/unsafe YAML/TLS-off/hardcoded secrets).
+
+
 ## Intro
 ### Current Version: 2023.01
 Welcome to our web hacking and bug bounty hunting resource repository! A curated collection of web hacking tools, tips, and resources is available here. We hope that this repository will be a valuable resource for you as you work to secure the internet and make it a safer place for everyone, whether you're a seasoned bug bounty hunter or just getting started.
